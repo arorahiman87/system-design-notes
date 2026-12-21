@@ -12,9 +12,7 @@ It is commonly used for distributed caches, data partitioning, and key-based req
 
 Imagine assigning packages to three warehouses using:
 
-```text
-warehouse = hash(package_id) % number_of_warehouses
-```
+**Warehouse assignment:** hash(package ID) modulo number of warehouses.
 
 For a simplified example, use the package ID itself as the hash value.
 
@@ -129,7 +127,7 @@ The following positions are chosen for easy explanation, not actual hash functio
 | B3 | 80 | B |
 | C3 | 90 | C |
 
-Suppose hash("user:101") = 43.
+Suppose the hash of user:101 is 43.
 
 - The client or routing layer computes the key's hash.
 - It searches the sorted token positions for the first position >= 43.
@@ -161,71 +159,11 @@ Same key + same hash function + same ring configuration = same destination.
 
 Virtual nodes cannot guarantee perfectly equal workload. Hot keys, variable item sizes, uneven traffic and small token counts can still create hotspots. Virtual nodes are not replication.
 
-## Practical implementation: Python
+## Lookup efficiency
 
-This runnable example uses SHA-256 rather than Python's built-in hash(), which may be randomized between processes. The implementation is illustrative and in-memory; it does not migrate actual data.
+With M token positions stored in sorted order, the routing layer can use binary search to locate the next clockwise token in O(log M) time. Token metadata generally requires O(M) space.
 
-```python
-from bisect import bisect_left
-from hashlib import sha256
-
-
-def stable_hash(value: str) -> int:
-    return int.from_bytes(sha256(value.encode("utf-8")).digest(), "big")
-
-
-class ConsistentHashRing:
-    def __init__(self, servers=(), virtual_nodes=100):
-        if virtual_nodes < 1:
-            raise ValueError("virtual_nodes must be positive")
-        self.virtual_nodes = virtual_nodes
-        self.servers = set(servers)
-        self._rebuild()
-
-    def _rebuild(self):
-        entries = []
-        for server in sorted(self.servers):
-            for replica in range(self.virtual_nodes):
-                token = stable_hash(f"{server}:{replica}")
-                entries.append((token, server))
-        entries.sort()
-        # A production implementation needs a deterministic collision policy.
-        if len({token for token, _ in entries}) != len(entries):
-            raise ValueError("Token collision")
-        self.tokens = [token for token, _ in entries]
-        self.owners = [owner for _, owner in entries]
-
-    def add_server(self, server):
-        self.servers.add(server)
-        self._rebuild()
-
-    def remove_server(self, server):
-        self.servers.discard(server)
-        self._rebuild()
-
-    def locate(self, key):
-        if not self.tokens:
-            raise RuntimeError("No servers available")
-        index = bisect_left(self.tokens, stable_hash(key))
-        return self.owners[index % len(self.tokens)]
-
-
-ring = ConsistentHashRing(["A", "B", "C"])
-keys = [f"user:{i}" for i in range(10000)]
-before = {key: ring.locate(key) for key in keys}
-
-ring.add_server("D")
-after = {key: ring.locate(key) for key in keys}
-moved = sum(before[key] != after[key] for key in keys)
-
-print(f"Remapped keys: {moved} / {len(keys)}")
-assert all(after[k] == "D" for k in keys if before[k] != after[k])
-
-ring.remove_server("D")
-assert all(ring.locate(k) == before[k] for k in keys)
-```
-
-For M token positions, binary search lookup is O(log M), with O(M) token metadata. This example rebuilds and sorts the ring in O(M log M) time when membership changes. Production systems can use other structures and incremental updates.
+A stable, deterministic hash function and consistent membership information are essential to reliable routing.
 
 ## Where the routing layer lives
 
@@ -306,6 +244,3 @@ The routing logic may run in the application client, a proxy, a database-native 
 - Routing, replication and physical data migration are separate responsibilities.
 - Use deterministic hashes and consistent membership information.
 
----
-
-**Next:** Day 14/20 — Message Queues
